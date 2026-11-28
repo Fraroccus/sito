@@ -148,6 +148,32 @@ export async function fetchCollaborationsFromSupabase(): Promise<Collaboration[]
   }
 }
 
+export interface SupabaseSyncResult {
+  ok: boolean;
+  error?: string;
+  isRlsError?: boolean;
+}
+
+function mapProgettoFromDb(row: any): Progetto {
+  return {
+    id: row.id,
+    title: row.title || '',
+    category: row.category || '',
+    description: row.description || '',
+    image: row.image || '',
+    gradientIndex: row.gradientIndex ?? row.gradientindex ?? 0,
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    period: row.period || undefined,
+    client: row.client || undefined,
+    linkUrl: row.linkUrl || row.linkurl || undefined,
+    linkText: row.linkText || row.linktext || undefined,
+    githubUrl: row.githubUrl || row.githuburl || undefined,
+    isExample: row.isExample ?? row.isexample ?? false,
+    created_at: row.created_at,
+    updated_at: row.updated_at || row.created_at,
+  };
+}
+
 /**
  * Fetch progetti from Supabase database with fallback if table does not exist
  */
@@ -162,14 +188,16 @@ export async function fetchProgettiFromSupabase(): Promise<Progetto[] | null> {
     const { data, error } = await withTimeout(Promise.resolve(query), 6000);
 
     if (!error && data && data.length > 0) {
-      return (data as any[]).sort((a, b) => {
-        if (typeof a.position === 'number' && typeof b.position === 'number') {
-          return a.position - b.position;
-        }
-        const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
-        const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
-        return timeA - timeB;
-      }) as Progetto[];
+      return (data as any[])
+        .sort((a, b) => {
+          if (typeof a.position === 'number' && typeof b.position === 'number') {
+            return a.position - b.position;
+          }
+          const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
+          const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
+          return timeA - timeB;
+        })
+        .map(mapProgettoFromDb);
     }
 
     if (error) {
@@ -183,10 +211,10 @@ export async function fetchProgettiFromSupabase(): Promise<Progetto[] | null> {
       }
       const simpleQuery = supabase.from('progetti').select('*');
       const { data: simpleData } = await withTimeout(Promise.resolve(simpleQuery), 5000);
-      return (simpleData as Progetto[]) || null;
+      return simpleData ? (simpleData as any[]).map(mapProgettoFromDb) : null;
     }
 
-    return (data as Progetto[]) || null;
+    return data ? (data as any[]).map(mapProgettoFromDb) : null;
   } catch (err: any) {
     markOffline();
     return null;
@@ -196,8 +224,8 @@ export async function fetchProgettiFromSupabase(): Promise<Progetto[] | null> {
 /**
  * Save / sync percorsi to Supabase
  */
-export async function syncPercorsiToSupabase(percorsi: Percorso[]) {
-  if (!supabase || isTemporarilyOffline() || percorsi.length === 0) return;
+export async function syncPercorsiToSupabase(percorsi: Percorso[]): Promise<SupabaseSyncResult> {
+  if (!supabase || isTemporarilyOffline() || percorsi.length === 0) return { ok: true };
   try {
     const baseTime = Date.now() - (percorsi.length * 1000);
     const payloadStandard = percorsi.map((p, idx) => ({
@@ -220,10 +248,15 @@ export async function syncPercorsiToSupabase(percorsi: Percorso[]) {
     const { error } = await withTimeout(Promise.resolve(upsertPromise), 8000);
 
     if (error) {
-      console.warn('Avviso sync percorsi Supabase:', error.message);
+      const msg = error.message || '';
+      const isRls = msg.includes('violates row-level security policy') || (error as any).code === '42501';
+      console.warn('Avviso sync percorsi Supabase:', msg);
+      return { ok: false, error: msg, isRlsError: isRls };
     }
+    return { ok: true };
   } catch (err: any) {
     console.warn('Avviso sync percorsi:', err.message);
+    return { ok: false, error: err.message };
   }
 }
 
@@ -232,8 +265,8 @@ export async function syncPercorsiToSupabase(percorsi: Percorso[]) {
  * Note: Remote schema has (id, name, role, logoText, logoUrl, websiteUrl, created_at).
  * 'position' is deliberately omitted from payload to prevent PGRST204 errors.
  */
-export async function syncCollaborationsToSupabase(collaborations: Collaboration[]) {
-  if (!supabase || isTemporarilyOffline() || collaborations.length === 0) return;
+export async function syncCollaborationsToSupabase(collaborations: Collaboration[]): Promise<SupabaseSyncResult> {
+  if (!supabase || isTemporarilyOffline() || collaborations.length === 0) return { ok: true };
   try {
     const baseTime = Date.now() - (collaborations.length * 1000);
     const payload = collaborations.map((c, idx) => ({
@@ -253,53 +286,87 @@ export async function syncCollaborationsToSupabase(collaborations: Collaboration
     const { error } = await withTimeout(Promise.resolve(upsertPromise), 8000);
 
     if (error) {
-      console.warn('Avviso sync collaborations Supabase:', error.message);
+      const msg = error.message || '';
+      const isRls = msg.includes('violates row-level security policy') || (error as any).code === '42501';
+      console.warn('Avviso sync collaborations Supabase:', msg);
+      return { ok: false, error: msg, isRlsError: isRls };
     }
+    return { ok: true };
   } catch (err: any) {
     console.warn('Avviso sync collaborations:', err.message);
+    return { ok: false, error: err.message };
   }
 }
 
 /**
  * Save / sync progetti to Supabase
- * Remote schema has (id, title, category, description, image, tags, period, client, position, created_at).
- * 'gradientIndex', 'linkUrl', 'linkText', 'githubUrl' are kept in fallback if not in schema.
+ * Remote schema has (id, title, category, description, image, tags, period, client, position,
+ * gradientindex, linkurl, linktext, githuburl, isexample, created_at).
+ * Falls back to core columns if optional columns are missing.
  */
-export async function syncProgettiToSupabase(progetti: Progetto[]) {
-  if (!supabase || isTemporarilyOffline() || progetti.length === 0) return;
+export async function syncProgettiToSupabase(progetti: Progetto[]): Promise<SupabaseSyncResult> {
+  if (!supabase || isTemporarilyOffline() || progetti.length === 0) return { ok: true };
   try {
     const baseTime = Date.now() - (progetti.length * 1000);
 
-    // Payload conforming to verified Supabase columns
-    const payloadStandard = progetti.map((p, idx) => ({
+    const payloadFull = progetti.map((p, idx) => ({
       id: p.id,
       title: p.title,
       category: p.category || '',
       description: p.description || '',
       image: p.image || '',
-      tags: p.tags || [],
+      tags: Array.isArray(p.tags) ? p.tags : [],
       period: p.period || '',
       client: p.client || '',
       position: idx,
+      gradientindex: p.gradientIndex ?? 0,
+      linkurl: p.linkUrl || '',
+      linktext: p.linkText || '',
+      githuburl: p.githubUrl || '',
+      isexample: Boolean(p.isExample),
       created_at: p.created_at || new Date(baseTime + idx * 1000).toISOString(),
     }));
 
-    const upsertPromise = supabase
-      .from('progetti')
-      .upsert(payloadStandard, { onConflict: 'id' });
+    let { error } = await withTimeout(
+      Promise.resolve(supabase.from('progetti').upsert(payloadFull, { onConflict: 'id' })),
+      8000
+    );
 
-    const { error } = await withTimeout(Promise.resolve(upsertPromise), 8000);
+    // Fallback to core columns if schema differs (e.g. PGRST204 / 42703 column not found)
+    if (error && ((error as any).code === 'PGRST204' || (error as any).code === '42703' || (error.message || '').includes('column'))) {
+      const payloadCore = progetti.map((p, idx) => ({
+        id: p.id,
+        title: p.title,
+        category: p.category || '',
+        description: p.description || '',
+        image: p.image || '',
+        tags: Array.isArray(p.tags) ? p.tags : [],
+        period: p.period || '',
+        client: p.client || '',
+        position: idx,
+        created_at: p.created_at || new Date(baseTime + idx * 1000).toISOString(),
+      }));
+      const retry = await withTimeout(
+        Promise.resolve(supabase.from('progetti').upsert(payloadCore, { onConflict: 'id' })),
+        8000
+      );
+      error = retry.error;
+    }
 
     if (error) {
       const msg = error.message || '';
-      if (msg.includes('violates row-level security policy') || (error as any).code === '42501') {
+      const isRls = msg.includes('violates row-level security policy') || (error as any).code === '42501';
+      if (isRls) {
         console.warn('Avviso RLS Supabase su tabella "progetti": row-level security attiva. I dati sono protetti e memorizzati in locale e sul server.');
       } else {
         console.warn('Avviso sync progetti Supabase:', msg);
       }
+      return { ok: false, error: msg, isRlsError: isRls };
     }
+    return { ok: true };
   } catch (err: any) {
     console.warn('Avviso sync progetti:', err.message);
+    return { ok: false, error: err.message };
   }
 }
 

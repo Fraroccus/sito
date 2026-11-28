@@ -27,7 +27,7 @@ import {
   deleteProgettoFromSupabase
 } from './lib/supabase';
 import { idbGet, idbSet } from './lib/storage';
-import { ShieldCheck, LogOut, Code, Info, ArrowUp, Download, Upload } from 'lucide-react';
+import { ShieldCheck, LogOut, Code, Info, ArrowUp, Download, Upload, AlertTriangle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
@@ -35,6 +35,7 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [dbSyncError, setDbSyncError] = useState<string | null>(null);
 
   // Helper to check and filter out unwanted sample/placeholder courses
   const isExampleCourse = (p: Percorso) => {
@@ -205,11 +206,28 @@ export default function App() {
 
     // 2. In parallel, sync with Supabase in background if configured (never blocks local persistence)
     if (isSupabaseConfigured) {
-      Promise.allSettled([
+      Promise.all([
         syncPercorsiToSupabase(cleanPercorsi),
         syncCollaborationsToSupabase(cleanCollabs),
         syncProgettiToSupabase(cleanProgetti)
-      ]).catch(() => {});
+      ]).then(([resP, resC, resProj]) => {
+        const failures = [
+          !resP.ok ? { table: 'percorsi', ...resP } : null,
+          !resC.ok ? { table: 'collaborations', ...resC } : null,
+          !resProj.ok ? { table: 'progetti', ...resProj } : null,
+        ].filter(Boolean) as Array<{ table: string; error?: string; isRlsError?: boolean }>;
+
+        if (failures.length > 0) {
+          const rlsTables = failures.filter(f => f.isRlsError).map(f => f.table);
+          if (rlsTables.length > 0) {
+            setDbSyncError(`Permessi Supabase (RLS) mancanti sulla tabella "${rlsTables.join(', ')}": i dati restano salvati solo su questo browser.`);
+          } else {
+            setDbSyncError(`Errore sincronizzazione Supabase (${failures[0].table}): ${failures[0].error || 'connessione non riuscita'}`);
+          }
+        } else {
+          setDbSyncError(null);
+        }
+      }).catch(() => {});
     }
   };
 
@@ -738,6 +756,15 @@ const mergeCollaborations = (remoteC: Collaboration[], localC: Collaboration[]):
                 <LogOut className="w-4 h-4" />
               </button>
             </div>
+
+            {dbSyncError && (
+              <div className="bg-amber-500/15 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5 text-amber-200">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <p className="font-sans text-[11px] leading-snug">
+                  {dbSyncError}
+                </p>
+              </div>
+            )}
 
             {/* Admin utilities: Backup / Restore */}
             <div className="border-t border-slate-800/80 pt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
